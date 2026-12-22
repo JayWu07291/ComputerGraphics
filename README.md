@@ -6,10 +6,10 @@
 
 | 項目 | 實作位置 | 核心方法 | 狀態 |
 | :--- | :--- | :--- | :---: |
-| 前置移植 | `HW4/Matrix4.pde`、`util.pde`、`GameObject.pde`、`Camera.pde`、`HW4.pde` | 移植 HW1–HW3 函式；對齊 HW4 $+Z$ 朝前相機座標與 Inspector 同步軌道相機 | 完成 |
+| 前置移植 | `HW4/Matrix4.pde`、`util.pde`、`GameObject.pde`、`Camera.pde`、`HW4.pde` | 移植 HW1–HW3 函式；對齊 HW4 `+Z` 朝前相機座標與 Inspector 同步軌道相機 | 完成 |
 | 1. 重心座標（透視校正） | `HW4/util.pde`、`GameObject.pde` | 2D Edge Function 螢幕重心權重 + `1/w` 透視校正歸一化 + Early-Z 優化 | 完成 |
-| 2. Phong Shading | `HW4/Material.pde`、`ColorShader.pde` | 共用 Phong 光照模型、$(M^{-1})^T$ 法線矩陣、逐像素插值法線與高光 | 完成 |
-| 3. Flat Shading | `HW4/Material.pde`、`ColorShader.pde` | 世界空間面法線 $(w_1 - w_0) \times (w_2 - w_0)$ 與質心單次光照計算 | 完成 |
+| 2. Phong Shading | `HW4/Material.pde`、`ColorShader.pde` | 共用 Phong 光照模型、$`(M^{-1})^T`$ 法線矩陣、逐像素插值法線與高光 | 完成 |
+| 3. Flat Shading | `HW4/Material.pde`、`ColorShader.pde` | 世界空間面法線 $`(w_1 - w_0) \times (w_2 - w_0)`$ 與質心單次光照計算 | 完成 |
 | 4. Gouraud Shading | `HW4/Material.pde`、`ColorShader.pde` | 逐頂點計算光照顏色，光柵化階段插值顏色輸出 | 完成 |
 | 5. 加分題：Texture Shader | `HW4/Material.pde`、`ColorShader.pde`、`util.pde`、`Mesh.pde`、`Renderer.pde` | JDK `ImageIO`（支援 `.png`/`.jpg`/`.bmp`）、同名自動配對、雙線性取樣與 `FlipV` 切換 | 完成 |
 
@@ -17,12 +17,14 @@
 
 ## 1. 重心座標與透視校正插值（`util.pde`、`GameObject.pde`）
 
-- **為何需要透視校正**：透視投影後的螢幕（NDC）座標與 3D 空間屬性呈非線性關係，直接用螢幕空間重心權重 $(\alpha_s, \beta_s, \gamma_s)$ 插值會導致斜視平面產生對角線折彎（仿射扭曲）。改以齊次座標 $w$（正比於視角深度）加權並歸一化：
-  $$
-  w_i = \frac{\lambda_{s,i} / W_i}{\sum_{j=0}^{2} \lambda_{s,j} / W_j}, \quad i \in \{0, 1, 2\}
-  $$
+- **為何需要透視校正**：透視投影後的螢幕（NDC）座標與 3D 空間屬性呈非線性關係，直接用螢幕空間重心權重 $`(\alpha_s, \beta_s, \gamma_s)`$ 插值會導致斜視平面產生對角線折彎（仿射扭曲）。改以齊次座標 `w`（正比於視角深度）加權並歸一化：
+
+```math
+w_i = \frac{\lambda_{s,i} / W_i}{\sum_{j=0}^{2} \lambda_{s,j} / W_j}, \quad i \in \{0, 1, 2\}
+```
+
 - **光柵化效能與 Early-Z 發現**：
-  - 透視除法後的 $z_{\text{NDC}}$ 與 $1/z_{\text{view}}$ 成線性關係，在**螢幕空間才是線性**的；因此 `GameObject.Draw()` 先以螢幕空間權重 $(\alpha_s, \beta_s, \gamma_s)$ 計算 $z$ 並進行 **Early-Z 深度測試**，被遮擋像素直接跳過透視校正、`varying` 插值與 `fragmentShader()` 呼叫。
+  - 透視除法後的 $`z_{\text{NDC}}`$ 與 $`1/z_{\text{view}}`$ 成線性關係，在**螢幕空間才是線性**的；因此 `GameObject.Draw()` 先以螢幕空間權重 $`(\alpha_s, \beta_s, \gamma_s)`$ 計算 `z` 並進行 **Early-Z 深度測試**，被遮擋像素直接跳過透視校正、`varying` 插值與 `fragmentShader()` 呼叫。
   - 每物件僅計算一次 `M`、`MVP`、`normalMat`，並於內層迴圈重用暫存緩衝區（零額外配置），搭配近平面與 NDC 視錐包圍盒剔除。
 
 ```java
@@ -60,11 +62,13 @@ float[] barycentric(Vector3 P, Vector4[] verts) {
 ## 2. 馮氏著色（Phong Shading：`Material.pde`、`ColorShader.pde`）
 
 - **共用 Phong 光照方程**：將 Ambient / Diffuse / Specular 抽成 `computePhongLighting()` 供四種著色器共用：
-  $$
-  I = I_a \odot K_a \odot \text{albedo} + I_L \cdot \text{intensity} \cdot \left( K_d \max(N \cdot L, 0)\,\text{albedo} + K_s \max(R \cdot V, 0)^m \right)
-  $$
-  其中 $R = 2(N \cdot L)N - L$；當 $N \cdot L \le 0$（背光面）時不計算高光，避免偶數次方 $m=20$ 產生假亮點，輸出前將 RGB 限制於 $[0, 1]$。
-- **法線矩陣修正**：原範本在 `PhongVertexShader` 直接以 `M.mult(normal)` 變換法線，非均勻縮放時法線會偏斜；改用逆轉置矩陣 $(M^{-1})^T$（`normalMat.MulDirection(n)`），並在 Fragment 端對插值後的法線重新單位化。
+
+```math
+I = I_a \odot K_a \odot \text{albedo} + I_L \cdot \text{intensity} \cdot \left( K_d \max(N \cdot L, 0)\,\text{albedo} + K_s \max(R \cdot V, 0)^m \right)
+```
+
+- 其中 $`R = 2(N \cdot L)N - L`$；當 $`N \cdot L \le 0`$（背光面）時不計算高光，避免偶數次方 `m = 20` 產生假亮點，輸出前將 RGB 限制於 `[0, 1]`。
+- **法線矩陣修正**：原範本在 `PhongVertexShader` 直接以 `M.mult(normal)` 變換法線，非均勻縮放時法線會偏斜；改用逆轉置矩陣 $`(M^{-1})^T`$（`normalMat.MulDirection(n)`），並在 Fragment 端對插值後的法線重新單位化。
 
 ```java
 // ColorShader.pde：共用 Phong 光照計算
@@ -102,7 +106,7 @@ Vector4 computePhongLighting(Vector3 wPos, Vector3 wNormal, Vector3 albedo,
 - **框架追蹤與傳參設計**：
   - 追蹤 `GameObject.Draw()` 可發現：Vertex Shader 回傳的 `result[0]` 必為三個頂點的 `gl_Position`，其餘 `result[1..k]` 皆會經 `barycentric` 插值後作為 `varying[0..k-1]` 傳入 `Material.fragmentShader(fragPos, varying)`，而 `FragmentShader` 的 `varying[0]` 固定為螢幕座標。
   - 原 `FlatMaterial` 僅傳入 `MVP`，未傳入 `M`、`albedo`、`Ka` 與 `(Kd, Ks, m)`；將材質基底參數統一提升至 `Material` 基底類後，在 `FlatMaterial` 補齊 uniform 並把插值後的 `varying[0]` 轉交 `FlatFragmentShader`。
-- **實作方法**：於 `FlatVertexShader` 中以世界座標三頂點外積求幾何面法線 $N_f = \text{normalize}((w_1 - w_0) \times (w_2 - w_0))$，並以三角形質心 $C = (w_0 + w_1 + w_2) / 3$ 計算單一顏色（相較單一頂點在近距點光源下更穩定），傳給三個頂點相同顏色；Fragment 端直接輸出，每片三角形僅計算一次光照。
+- **實作方法**：於 `FlatVertexShader` 中以世界座標三頂點外積求幾何面法線 $`N_f = \text{normalize}((w_1 - w_0) \times (w_2 - w_0))`$，並以三角形質心 $`C = (w_0 + w_1 + w_2) / 3`$ 計算單一顏色（相較單一頂點在近距點光源下更穩定），傳給三個頂點相同顏色；Fragment 端直接輸出，每片三角形僅計算一次光照。
 
 ```java
 // ColorShader.pde：FlatVertexShader（每三角形僅計算一次光照）
@@ -207,7 +211,7 @@ Vector3 sampleTextureBilinear(PImage tex, float u, float v, boolean flipV) {
 
 在追蹤範本專案架構以實作 Flat / Gouraud / Texture Shader 的過程中，共發現並修正以下問題：
 
-1. **HW4 相機座標系與 HW3 差異（`Camera.pde`）**：HW4 內建 `Camera` 預設位於 `(0, 0, -50)` 且 `setPositionOrientation()` 使用 `RotX * RotY * Trans(-pos)`，使前方物體位於 $+Z_{\text{view}} > 0$；同時 `GameObject.Draw()` 與 `debugDraw()` 均已翻轉 Y 軸。因此 `Camera.setSize()` 調整為 $+Z$ 朝前映射至 $z_{\text{NDC}} \in [0, 1]$，並同步對齊 `setPositionOrientation(pos, lookat)` 與軌道相機。
+1. **HW4 相機座標系與 HW3 差異（`Camera.pde`）**：HW4 內建 `Camera` 預設位於 `(0, 0, -50)` 且 `setPositionOrientation()` 使用 `RotX * RotY * Trans(-pos)`，使前方物體位於 $`+Z_{\text{view}} > 0`$；同時 `GameObject.Draw()` 與 `debugDraw()` 均已翻轉 Y 軸。因此 `Camera.setSize()` 調整為 `+Z` 朝前映射至 $`z_{\text{NDC}} \in [0, 1]`$，並同步對齊 `setPositionOrientation(pos, lookat)` 與軌道相機。
 2. **`.obj` 解析器法線與雙斜線錯誤（`Mesh.pde`）**：原程式碼以行號 `i`（而非字元索引 `j`）判斷 `//`，且將頂點索引 `a, b, c` 直接拿去查詢 `normals.get(...)` 而非使用面資料中的 `vn` 索引，導致 `cat.obj`、`suzanne.obj`、`barbara.obj` 法線錯亂或越界。重寫解析器後完整支援 `v`、`v/vt`、`v//vn`、`v/vt/vn`、負索引與多邊形扇形剖分。
 3. **Inspector 狀態與介面修正（`Renderer.pde`、`engine.pde`、`GameObject.pde`）**：
    - 原 `object_color_slider` 誤初始化為 `basic_light.light_color`、切換物件時 `materialButton.name` 未同步、切換材質時重置 `albedo`；皆已修正。
